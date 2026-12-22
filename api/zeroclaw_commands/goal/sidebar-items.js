@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_GOAL_OBJECTIVE_CHARS"],"enum":["GoalBudgetSelection","GoalCommand","GoalCommandParseError"],"fn":["parse_goal_command"],"struct":["GoalBudgetLimits"]};

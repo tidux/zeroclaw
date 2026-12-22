@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["AcpSessionAccess","AcpSessionKillTransition","AcpSessionRestore"],"struct":["AcpDeletionCandidate","AcpSessionData","AcpSessionIdConflict","AcpSessionPage","AcpSessionStore","AcpSessionSummary"]};

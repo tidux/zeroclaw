@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["TaskKind","TaskStatus"],"mod":["authority","boot","global","goal_task","reaper","task_registry","task_store_sqlite"],"struct":["TaskRecord"]};

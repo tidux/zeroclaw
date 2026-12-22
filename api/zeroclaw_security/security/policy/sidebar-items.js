@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["AutonomyLevel","CommandExecutionError","CommandRiskLevel","EscalationViolation","ToolOperation"],"struct":["ActionReservation","ActionTracker","CommandShell","PerSenderTracker","SecurityPolicy","ShellTarget"]};

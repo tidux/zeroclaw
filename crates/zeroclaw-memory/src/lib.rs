@@ -37,6 +37,7 @@ pub mod principal_plane;
 pub mod qdrant;
 pub mod rag;
 pub mod redact;
+pub mod document_rag;
 pub mod rerank;
 pub mod response_cache;
 pub mod retrieval;

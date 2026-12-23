@@ -1,4 +1,10 @@
 //! RAG pipeline for hardware datasheet retrieval.
+//!
+//! **Deprecated**: Use [`crate::document_rag::DocumentRag`] instead.
+//! `DocumentRag` provides the same functionality with hybrid search
+//! (BM25 + vector embeddings), reranking, and persistence via the
+//! memory system's SQLite backend. This module is retained for
+//! backward compatibility.
 
 use crate::chunker;
 use std::collections::HashMap;
@@ -98,6 +104,12 @@ fn collect_md_txt_paths(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// Hardware RAG index — loads and retrieves datasheet chunks.
+///
+/// **Deprecated**: Use [`crate::document_rag::DocumentRag`] instead.
+#[deprecated(
+    since = "0.9.1",
+    note = "use DocumentRag from document_rag module instead"
+)]
 pub struct HardwareRag {
     chunks: Vec<DatasheetChunk>,
     /// Per-board pin aliases (board -> alias -> pin).
@@ -109,6 +121,10 @@ impl HardwareRag {
     /// Filename (without extension) is used as board tag.
     /// Supports `## Pin Aliases` section for explicit alias→pin mapping.
     /// For duplicate aliases on the same board, the last file in sorted path order wins.
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::load_documents instead"
+    )]
     pub fn load(workspace_dir: &Path, datasheet_dir: &str) -> anyhow::Result<Self> {
         let base = workspace_dir.join(datasheet_dir);
         if !base.exists() || !base.is_dir() {
@@ -164,11 +180,19 @@ impl HardwareRag {
     }
 
     /// Get pin aliases for a board (e.g. "red_led" -> 13).
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::pin_aliases_for_board instead"
+    )]
     pub fn pin_aliases_for_board(&self, board: &str) -> Option<&PinAliases> {
         self.pin_aliases.get(board)
     }
 
     /// Build pin-alias context for query. When user says "red led", inject "red_led: 13" for matching boards.
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::pin_alias_context instead"
+    )]
     pub fn pin_alias_context(&self, query: &str, boards: &[String]) -> String {
         let query_lower = query.to_lowercase();
         let query_words: Vec<&str> = query_lower
@@ -197,6 +221,10 @@ impl HardwareRag {
 
     /// Retrieve chunks relevant to the query and boards.
     /// Uses keyword matching and board filter. Pin-alias context is built separately via `pin_alias_context`.
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::retrieve instead"
+    )]
     pub fn retrieve(&self, query: &str, boards: &[String], limit: usize) -> Vec<&DatasheetChunk> {
         if self.chunks.is_empty() || limit == 0 {
             return Vec::new();
@@ -234,11 +262,19 @@ impl HardwareRag {
     }
 
     /// Number of indexed chunks.
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::len instead"
+    )]
     pub fn len(&self) -> usize {
         self.chunks.len()
     }
 
     /// True if no chunks are indexed.
+    #[deprecated(
+        since = "0.9.1",
+        note = "use DocumentRag::is_empty instead"
+    )]
     pub fn is_empty(&self) -> bool {
         self.chunks.is_empty()
     }
@@ -260,6 +296,7 @@ pub fn infer_board_from_path(path: &Path, base: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

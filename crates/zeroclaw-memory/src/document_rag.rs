@@ -30,6 +30,8 @@ pub struct DocumentRag {
     rerank_config: RerankConfig,
     /// Per-board pin aliases (board -> alias -> pin), parsed during load.
     pin_aliases: HashMap<String, PinAliases>,
+    /// Number of chunks loaded.
+    chunk_count: usize,
 }
 
 impl DocumentRag {
@@ -40,6 +42,7 @@ impl DocumentRag {
             chunk_size: 512,
             rerank_config: RerankConfig::disabled(10, 0.0),
             pin_aliases: HashMap::new(),
+            chunk_count: 0,
         }
     }
 
@@ -90,12 +93,19 @@ impl DocumentRag {
                     .extend(aliases);
             }
 
-            for chunk in chunker::chunk_markdown(&content, self.chunk_size) {
-                let key = format!("{}:{}", namespace, chunk.index);
+            // Chunk the content (sync, may contain Rc<str> in Chunk.heading)
+            let chunks = chunker::chunk_markdown(&content, self.chunk_size);
+            let chunk_contents: Vec<String> = chunks
+                .into_iter()
+                .map(|c| c.content)
+                .collect();
+
+            for (idx, content) in chunk_contents.into_iter().enumerate() {
+                let key = format!("{}:{}", namespace, idx);
                 self.memory
                     .store_with_options(
                         &key,
-                        &chunk.content,
+                        &content,
                         MemoryCategory::Core,
                         None,
                         StoreOptions::default().with_namespace(namespace.to_string()),
@@ -105,6 +115,7 @@ impl DocumentRag {
             }
         }
 
+        self.chunk_count = count;
         Ok(count)
     }
 
@@ -166,6 +177,16 @@ impl DocumentRag {
             );
         }
         ctx
+    }
+
+    /// Returns true if no documents have been loaded.
+    pub fn is_empty(&self) -> bool {
+        self.chunk_count == 0
+    }
+
+    /// Number of chunks loaded.
+    pub fn len(&self) -> usize {
+        self.chunk_count
     }
 
     /// Get pin aliases for a board (e.g. "red_led" -> 13).

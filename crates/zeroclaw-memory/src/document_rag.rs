@@ -8,9 +8,13 @@
 use crate::chunker;
 use crate::rerank::RerankConfig;
 use crate::traits::{Memory, MemoryCategory, MemoryEntry, StoreOptions};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Pin alias: human-readable name → pin number (e.g. "red_led" → 13).
+pub type PinAliases = HashMap<String, u32>;
 
 /// A document RAG pipeline backed by a `Memory` store.
 ///
@@ -24,6 +28,8 @@ pub struct DocumentRag {
     chunk_size: usize,
     /// Rerank configuration applied after retrieval.
     rerank_config: RerankConfig,
+    /// Per-board pin aliases (board -> alias -> pin), parsed during load.
+    pin_aliases: HashMap<String, PinAliases>,
 }
 
 impl DocumentRag {
@@ -33,6 +39,7 @@ impl DocumentRag {
             memory,
             chunk_size: 512,
             rerank_config: RerankConfig::disabled(10, 0.0),
+            pin_aliases: HashMap::new(),
         }
     }
 
@@ -57,7 +64,7 @@ impl DocumentRag {
     /// subdirectory get namespace `"generic"`.
     ///
     /// Returns the number of chunks stored.
-    pub async fn load_documents(&self, dir: &Path) -> anyhow::Result<usize> {
+    pub async fn load_documents(&mut self, dir: &Path) -> anyhow::Result<usize> {
         let mut paths: Vec<std::path::PathBuf> = Vec::new();
         collect_md_txt_paths(dir, &mut paths);
         paths.sort();
@@ -71,6 +78,17 @@ impl DocumentRag {
 
             let board = infer_board_from_path(&path, dir);
             let namespace = board.as_deref().unwrap_or("generic");
+
+            // Parse pin aliases from full content (for hardware datasheets)
+            let aliases = parse_pin_aliases(&content);
+            if let Some(ref b) = board
+                && !aliases.is_empty()
+            {
+                self.pin_aliases
+                    .entry(b.clone())
+                    .or_default()
+                    .extend(aliases);
+            }
 
             for chunk in chunker::chunk_markdown(&content, self.chunk_size) {
                 let key = format!("{}:{}", namespace, chunk.index);
@@ -149,6 +167,44 @@ impl DocumentRag {
         }
         ctx
     }
+
+    /// Get pin aliases for a board (e.g. "red_led" -> 13).
+    /// Returns `None` if the board has no parsed pin aliases.
+    pub fn pin_aliases_for_board(&self, board: &str) -> Option<&PinAliases> {
+        self.pin_aliases.get(board)
+    }
+
+    /// Build pin-alias context for a query. When the user says "red led",
+    /// inject "red_led: 13" for matching boards.
+    ///
+    /// Matches aliases by splitting on `_` and checking word overlap with
+    /// the query, or by checking if the query contains the alias with
+    /// underscores replaced by spaces.
+    pub fn pin_alias_context(&self, query: &str, boards: &[String]) -> String {
+        let query_lower = query.to_lowercase();
+        let query_words: Vec<&str> = query_lower
+            .split_whitespace()
+            .filter(|w| w.len() > 1)
+            .collect();
+
+        let mut lines = Vec::new();
+        for board in boards {
+            if let Some(aliases) = self.pin_aliases.get(board) {
+                for (alias, pin) in aliases {
+                    let alias_words: Vec<&str> = alias.split('_').collect();
+                    let matches = query_words.iter().any(|qw| alias_words.contains(qw))
+                        || query_lower.contains(&alias.replace('_', " "));
+                    if matches {
+                        lines.push(format!("{board}: {alias} = pin {pin}"));
+                    }
+                }
+            }
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("[Pin aliases for query]\n{}\n\n", lines.join("\n"))
+    }
 }
 
 /// Recursively collect `.md` and `.txt` file paths from a directory.
@@ -183,6 +239,68 @@ fn infer_board_from_path(path: &Path, base: &Path) -> Option<String> {
     }
 
     Some(stem.to_string())
+}
+
+/// Parse pin aliases from markdown. Looks for:
+/// - `## Pin Aliases` section with `alias: pin` lines
+/// - Markdown table `| alias | pin |`
+pub fn parse_pin_aliases(content: &str) -> PinAliases {
+    let mut aliases = PinAliases::new();
+
+    let section_markers = ["## pin aliases", "## pin alias", "## pins"];
+    let Some(section) = section_markers.into_iter().find_map(|marker| {
+        let mut lines = content.lines();
+        lines
+            .any(|line| {
+                let line = line.trim();
+                line.starts_with("## ") && line.to_lowercase() == marker
+            })
+            .then_some(lines)
+    }) else {
+        return aliases;
+    };
+
+    // Parse "alias: pin" or "alias = pin" lines
+    for line in section.take_while(|line| !line.trim_start().starts_with("## ")) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Table row: | red_led | 13 | (skip header | alias | pin | and separator |---|)
+        if line.starts_with('|') {
+            let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
+            if parts.len() >= 3 {
+                let alias = parts[1].trim().to_lowercase().replace(' ', "_");
+                let pin_str = parts[2].trim();
+                // Skip header row and separator (|---|)
+                if alias.eq("alias")
+                    || alias.eq("pin")
+                    || pin_str.eq("pin")
+                    || alias.contains("---")
+                    || pin_str.contains("---")
+                {
+                    continue;
+                }
+                if let Ok(pin) = pin_str.parse::<u32>()
+                    && !alias.is_empty()
+                {
+                    aliases.insert(alias, pin);
+                }
+            }
+            continue;
+        }
+        // Key: value
+        if let Some((k, v)) = line.split_once(':').or_else(|| line.split_once('=')) {
+            let alias = k.trim().to_lowercase().replace(' ', "_");
+            if let Ok(pin) = v.trim().parse::<u32>()
+                && !alias.is_empty()
+            {
+                aliases.insert(alias, pin);
+            }
+        }
+    }
+
+    aliases
 }
 
 #[cfg(test)]
@@ -250,7 +368,7 @@ mod tests {
         let memory = crate::sqlite::SqliteMemory::new("test", tmp.path()).unwrap();
         let memory: Arc<dyn Memory> = Arc::new(memory);
 
-        let rag = DocumentRag::new(memory);
+        let mut rag = DocumentRag::new(memory);
 
         // Load documents
         let count = rag.load_documents(&docs_dir).await.unwrap();
@@ -295,7 +413,7 @@ mod tests {
 
         let memory = crate::sqlite::SqliteMemory::new("test", tmp.path()).unwrap();
         let memory: Arc<dyn Memory> = Arc::new(memory);
-        let rag = DocumentRag::new(memory);
+        let mut rag = DocumentRag::new(memory);
 
         rag.load_documents(&docs_dir).await.unwrap();
 
@@ -306,5 +424,96 @@ mod tests {
             results.iter().map(|e| e.namespace.clone()).collect();
         assert!(namespaces.contains("board-a"));
         assert!(namespaces.contains("board-b"));
+    }
+
+    #[test]
+    fn parse_pin_aliases_key_value() {
+        let md = r#"## Pins
+fallback: 1
+## Pin Aliases
+red_led: 13
+builtin_led: 13
+### User LEDs
+user_led = 5
+## GPIO
+gpio: 6"#;
+        let a = parse_pin_aliases(md);
+        assert_eq!(a.get("red_led"), Some(&13));
+        assert_eq!(a.get("builtin_led"), Some(&13));
+        assert_eq!(a.get("user_led"), Some(&5));
+        assert_eq!(a.len(), 3);
+    }
+
+    #[test]
+    fn parse_pin_aliases_table() {
+        let md = r#"  ## PIN ALIASES
+| alias | pin |
+|-------|-----|
+| red_led | 13 |
+| builtin_led | 13 |"#;
+        let a = parse_pin_aliases(md);
+        assert_eq!(a.get("red_led"), Some(&13));
+        assert_eq!(a.get("builtin_led"), Some(&13));
+    }
+
+    #[test]
+    fn parse_pin_aliases_empty() {
+        let a = parse_pin_aliases("No aliases here");
+        assert!(a.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pin_alias_context_matches_query() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs_dir = tmp.path().join("datasheets");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+
+        std::fs::write(
+            docs_dir.join("test-board.md"),
+            "# Test Board\n\n## Pin Aliases\nred_led: 13\nbuiltin_led: 13\n",
+        )
+        .unwrap();
+
+        let memory = crate::sqlite::SqliteMemory::new("test", tmp.path()).unwrap();
+        let memory: Arc<dyn Memory> = Arc::new(memory);
+        let mut rag = DocumentRag::new(memory);
+
+        rag.load_documents(&docs_dir).await.unwrap();
+
+        // Query "red led" should match "red_led" alias
+        let boards = vec!["test-board".to_string()];
+        let ctx = rag.pin_alias_context("red led", &boards);
+        assert!(ctx.contains("red_led"));
+        assert!(ctx.contains("13"));
+        assert!(ctx.contains("[Pin aliases for query]"));
+
+        // Query "blue" should not match any aliases
+        let ctx_empty = rag.pin_alias_context("blue", &boards);
+        assert!(ctx_empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pin_aliases_for_board_accessor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs_dir = tmp.path().join("datasheets");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+
+        std::fs::write(
+            docs_dir.join("test-board.md"),
+            "# Test Board\n\n## Pin Aliases\nred_led: 13\n",
+        )
+        .unwrap();
+
+        let memory = crate::sqlite::SqliteMemory::new("test", tmp.path()).unwrap();
+        let memory: Arc<dyn Memory> = Arc::new(memory);
+        let mut rag = DocumentRag::new(memory);
+
+        rag.load_documents(&docs_dir).await.unwrap();
+
+        let aliases = rag.pin_aliases_for_board("test-board").unwrap();
+        assert_eq!(aliases.get("red_led"), Some(&13));
+
+        // Non-existent board returns None
+        assert!(rag.pin_aliases_for_board("nonexistent").is_none());
     }
 }

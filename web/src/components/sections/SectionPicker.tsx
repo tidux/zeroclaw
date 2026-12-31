@@ -195,18 +195,20 @@ export default function SectionPicker({
   );
 }
 
-// Shared "this option is configured/good" predicate, exported so every
-// badge-filtered surface (section nav, config item list, command-palette
-// search) reads one accept set instead of re-listing the literals. Storage
-// backends badge as "created" (see storage_picker in api_sections.rs); keeping
-// the set in one place means a badge rename can no longer half-land across
-// surfaces.
-export function badgeIsGood(badge: string | undefined): boolean {
+// Only good statuses get a checkmark and a positive tone.
+function badgeIsGood(badge: string | undefined): boolean {
   return (
     badge === "configured" ||
     badge === "active" ||
     badge === "set" ||
     badge === "created"
+  );
+}
+
+/** A saved Custom model provider can be edited even if it has not passed readiness checks. */
+export function showInConfiguredList(sectionKey: string, item: PickerItem): boolean {
+  return badgeIsGood(item.badge) || (
+    sectionKey === "providers.models" && item.key === "custom" && item.badge === "needs setup"
   );
 }
 

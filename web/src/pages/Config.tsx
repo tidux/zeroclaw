@@ -46,10 +46,7 @@ import PersonalityEditor from "../components/sections/PersonalityEditor";
 import SkillsBundleEditor from "../components/sections/SkillsBundleEditor";
 import BindChannelForm from "../components/sections/BindChannelForm";
 import ReloadDaemonButton from "../components/sections/ReloadDaemonButton";
-import SectionPicker, {
-  badgeIsGood,
-  badgeTone,
-} from "../components/sections/SectionPicker";
+import SectionPicker, { badgeTone, showInConfiguredList } from "../components/sections/SectionPicker";
 import SectionNavigator from "../components/sections/SectionNavigator";
 import AddEntityDialog from "../components/sections/AddEntityDialog";
 import SectionTabs, {
@@ -1708,9 +1705,7 @@ function ConfiguredOnlyPicker({
       getSectionPicker(section.key)
         .then((resp) => {
           if (cancelled) return;
-          setItems(
-            resp.items.filter((i) => badgeIsGood(i.badge)),
-          );
+          setItems(resp.items.filter((i) => showInConfiguredList(section.key, i)));
         })
         .catch((e) => {
           if (cancelled) return;

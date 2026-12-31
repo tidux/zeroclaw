@@ -45,6 +45,8 @@ function section(key: string, shape: "typed_family_map" | "one_tier_alias_map") 
 const MAP_KEYS: Record<string, string[]> = {
   channels: ["telegram"],
   "channels.telegram": ["main"],
+  "providers.models.openai": ["work"],
+  "providers.models.anthropic": ["draft"],
   agents: ["default"],
 };
 
@@ -54,17 +56,39 @@ interface Sent {
   body: string | null;
 }
 let sent: Sent[] = [];
+let customAliases: string[];
 
 function respond(path: string, method: string): Response {
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-  // The gateway's config route gate: a read-only session may not POST.
+  // The gateway allows shape discovery without a write grant.
+  if (method === "OPTIONS" && path === "/api/config") return json(200, {});
+  // The gateway's config route gate: a read-only session may not write.
   if (method !== "GET") return json(403, { error: REFUSAL });
   const url = new URL(path, "https://zc.example");
   switch (url.pathname) {
     case "/api/config/sections":
       return json(200, {
-        sections: [section("channels", "typed_family_map"), section("agents", "one_tier_alias_map")],
+        sections: [
+          section("channels", "typed_family_map"),
+          section("agents", "one_tier_alias_map"),
+          { ...section("providers.models", "typed_family_map"), label: "Model providers" },
+        ],
+      });
+    case "/api/config/sections/providers.models":
+      return json(200, {
+        section: "providers.models",
+        help: "",
+        items: [
+          {
+            key: "custom",
+            label: "Custom (OpenAI-compatible)",
+            badge: customAliases.length > 0 ? "needs setup" : undefined,
+          },
+          { key: "openai", label: "OpenAI", badge: "configured" },
+          { key: "anthropic", label: "Anthropic", badge: "needs setup" },
+          { key: "openrouter", label: "OpenRouter" },
+        ],
       });
     case "/api/config/sections/channels":
       return json(200, {
@@ -80,7 +104,8 @@ function respond(path: string, method: string): Response {
       });
     case "/api/config/map-keys": {
       const mapPath = url.searchParams.get("path") ?? "";
-      return json(200, { path: mapPath, keys: MAP_KEYS[mapPath] ?? [] });
+      const keys = mapPath === "providers.models.custom" ? customAliases : MAP_KEYS[mapPath] ?? [];
+      return json(200, { path: mapPath, keys });
     }
     case "/api/config/list":
       return json(200, { entries: [] });
@@ -100,6 +125,8 @@ globalThis.fetch = async (input, init) => {
 
 const auth = await import("../lib/auth.ts");
 const { default: Config } = await import("./Config.tsx");
+const { ConfigDraftProvider } = await import("../lib/draftStore.tsx");
+const { clearConfigSearchCache, loadConfigSearchItems } = await import("../lib/configSearch.ts");
 const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-dom");
 
 let here = "";
@@ -126,11 +153,15 @@ async function mountAt(path: string): Promise<ReactTestInstance> {
         { initialEntries: [path] },
         createElement(Where),
         createElement(
-          Routes,
+          ConfigDraftProvider,
           null,
-          createElement(Route, { path: "/config/:section", element: createElement(Config) }),
-          createElement(Route, { path: "/config/:section/:type", element: createElement(Config) }),
-          createElement(Route, { path: "/config/:section/:type/:alias", element: createElement(Config) }),
+          createElement(
+            Routes,
+            null,
+            createElement(Route, { path: "/config/:section", element: createElement(Config) }),
+            createElement(Route, { path: "/config/:section/:type", element: createElement(Config) }),
+            createElement(Route, { path: "/config/:section/:type/:alias", element: createElement(Config) }),
+          ),
         ),
       ),
     );
@@ -177,11 +208,13 @@ async function addAlias(root: ReactTestInstance, alias: string): Promise<void> {
   await settle();
 }
 
-const writes = () => sent.filter((request) => request.method !== "GET");
+const writes = () => sent.filter(({ method }) => method !== "GET" && method !== "OPTIONS");
 
 beforeEach(() => {
   sent = [];
   here = "";
+  customAliases = ["gateway"];
+  clearConfigSearchCache();
   auth.setOidcSession({
     kind: "oidc",
     provider: "oidc.corp",
@@ -215,6 +248,37 @@ test("a read-only account opens an existing channel from the overview without a 
   assert.deepEqual(writes(), []);
   assert.equal(textOf(renderer!.root).includes(REFUSAL), false);
   assert.equal(here, "/config/channels/telegram/main");
+});
+
+test("the model provider overview lists saved Custom providers and only ready third-party families", async () => {
+  const root = await mountAt("/config/providers.models");
+  const rows = component(root, "ConfiguredOnlyPicker").findAllByType("button");
+  assert.deepEqual(rows.map((row) => textOf(row.findByType("code"))), ["custom", "openai"]);
+  assert.match(textOf(rows[0]!), /needs setup/);
+});
+
+test("the overview does not list Custom when no Custom alias is saved", async () => {
+  customAliases = [];
+  const root = await mountAt("/config/providers.models");
+  const rows = component(root, "ConfiguredOnlyPicker").findAllByType("button");
+  assert.deepEqual(rows.map((row) => textOf(row.findByType("code"))), ["openai"]);
+});
+
+test("a read-only account opens a saved Custom alias from the config navigator", async () => {
+  const root = await mountAt("/config/providers.models");
+  const nav = component(root, "SectionNavigator");
+  assert.equal(nav.findAllByProps({ title: "anthropic / draft" }).length, 0);
+  await click(nav.findByProps({ title: "custom / gateway" }));
+  assert.equal(here, "/config/providers.models/custom/gateway");
+  assert.deepEqual(writes(), []);
+});
+
+test("config search finds saved Custom and ready third-party providers only", async () => {
+  const items = await loadConfigSearchItems();
+  const routes = items
+    .filter((item) => item.group === "Config entry" && item.sublabel === "Model providers")
+    .map((item) => item.url);
+  assert.deepEqual(routes, ["/config/providers.models/custom/gateway", "/config/providers.models/openai/work"]);
 });
 
 test("a read-only account opens an existing agent (one-tier alias) without a write", async () => {

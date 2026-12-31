@@ -17,7 +17,7 @@
 // empty list so the palette keeps showing its nav destinations.
 
 import { getMapKeys, getSectionPicker, getSections, type SectionInfo } from "./api";
-import { badgeIsGood } from "../components/sections/SectionPicker";
+import { showInConfiguredList } from "../components/sections/SectionPicker";
 
 /** A flat, jump-to-able config search target. */
 export interface ConfigSearchItem {
@@ -49,7 +49,7 @@ function sectionItem(s: SectionInfo): ConfigSearchItem {
 // Enumerate the configured entities (aliases) under one section, by shape.
 // Mirrors SectionNavigator.loadEntities:
 //   one_tier_alias_map → getMapKeys(section.key)
-//   typed_family_map   → configured/active types via getSectionPicker, then
+//   typed_family_map   → saved types via getSectionPicker, then
 //                         getMapKeys(`${key}.${type}`) per type
 // Any per-section/per-type fetch error is swallowed so one bad section can't
 // sink the whole index.
@@ -73,7 +73,7 @@ async function loadEntities(section: SectionInfo): Promise<ConfigSearchItem[]> {
     try {
       const picker = await getSectionPicker(section.key);
       configuredTypes = picker.items
-        .filter((i) => badgeIsGood(i.badge))
+        .filter((i) => showInConfiguredList(section.key, i))
         .map((i) => i.key);
     } catch {
       return [];
